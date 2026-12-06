@@ -1,0 +1,11 @@
+# Local configuration and secrets
+.env
+*.key
+*.pem
+tls.crt
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
