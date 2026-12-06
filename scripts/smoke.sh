@@ -7,7 +7,12 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-[ -f .env ] && set -a && . ./.env && set +a
+if [ -f .env ]; then
+    set -a
+    # shellcheck source=/dev/null
+    . ./.env
+    set +a
+fi
 
 BASE="${SITE_URL:-https://localhost}"
 HTTP_BASE="http://localhost:${HTTP_PORT:-80}"
@@ -43,7 +48,7 @@ backends="$(
             | awk 'tolower($1) == "x-backend:" { print $2 }' | tr -d '\r'
     done | sort | uniq -c
 )"
-echo "$backends" | sed 's/^/    /'
+while IFS= read -r line; do printf '    %s\n' "$line"; done <<< "$backends"
 distinct="$(echo "$backends" | grep -c . || true)"
 if [ "$distinct" -ge "$MIN_BACKENDS" ]; then
     printf '  ok    served by %s backends (min %s)\n' "$distinct" "$MIN_BACKENDS"
@@ -52,4 +57,8 @@ else
     fail=1
 fi
 
-[ "$fail" -eq 0 ] && echo "==> All checks passed" || { echo "==> Smoke test FAILED"; exit 1; }
+if [ "$fail" -ne 0 ]; then
+    echo "==> Smoke test FAILED"
+    exit 1
+fi
+echo "==> All checks passed"
