@@ -1,0 +1,84 @@
+SHELL := /bin/bash
+.DEFAULT_GOAL := help
+
+COMPOSE ?= docker compose
+
+# Optional overrides: `make up N=5 ALG=least_conn`
+N   ?=
+ALG ?=
+ifneq ($(strip $(N)),)
+export APP_REPLICAS := $(N)
+endif
+ifneq ($(strip $(ALG)),)
+export LB_ALGORITHM := $(ALG)
+endif
+
+# Load-test knobs for `make bench`
+REQUESTS    ?= 2000
+CONCURRENCY ?= 20
+URL_PATH    ?= /farm/whoami.php
+
+.PHONY: help up down clean restart scale lb ps logs bench smoke slow cert config
+
+help: ## Show this help
+	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@echo
+	@echo "  Variables: N=<nodes>  ALG=round_robin|least_conn|ip_hash"
+	@echo "             REQUESTS=$(REQUESTS) CONCURRENCY=$(CONCURRENCY) URL_PATH=$(URL_PATH)"
+
+.env:
+	@cp .env.example .env
+	@echo "Created .env from .env.example (edit it to change ports and passwords)."
+
+up: .env ## Build and start the whole stack, install WordPress
+	$(COMPOSE) up -d --build --wait
+	$(COMPOSE) run --rm wp-setup
+	@source .env; echo; \
+	  echo "  WordPress     $${SITE_URL:-https://localhost}/"; \
+	  echo "  Farm (diag)   $${SITE_URL:-https://localhost}/farm/"; \
+	  echo "  nginx status  $${SITE_URL:-https://localhost}/lb-status"; \
+	  echo "  Backends: $$($(COMPOSE) ps -q app | wc -l)   Algorithm: $$($(COMPOSE) exec -T lb printenv LB_ALGORITHM)"
+
+down: ## Stop and remove containers (keeps data volumes)
+	$(COMPOSE) --profile setup down --remove-orphans
+
+clean: ## Remove containers, volumes (DB, WordPress, certificate) and locally built images
+	$(COMPOSE) --profile setup down --volumes --remove-orphans --rmi local
+
+restart: down up ## Recreate the stack
+
+scale: .env ## Change the number of backend nodes: make scale N=4
+	@test -n "$(N)" || { echo "usage: make scale N=<nodes>"; exit 2; }
+	$(COMPOSE) up -d --no-deps --no-recreate --wait --scale app=$(N) app
+	$(COMPOSE) exec -T lb nginx -s reload
+	@echo "Backends: $$($(COMPOSE) ps -q app | wc -l)"
+
+lb: .env ## Switch balancing algorithm: make lb ALG=least_conn
+	@case "$(ALG)" in round_robin|least_conn|ip_hash) ;; \
+	  *) echo "usage: make lb ALG=round_robin|least_conn|ip_hash"; exit 2 ;; esac
+	$(COMPOSE) up -d --no-deps --wait lb
+	@echo "Algorithm: $$($(COMPOSE) exec -T lb printenv LB_ALGORITHM)"
+
+ps: ## Show containers
+	$(COMPOSE) ps
+
+logs: ## Follow logs (all services, or S=<service>)
+	$(COMPOSE) logs -f --tail=100 $(S)
+
+bench: ## Load test the farm with ab and show the per-node distribution
+	REQUESTS=$(REQUESTS) CONCURRENCY=$(CONCURRENCY) URL_PATH='$(URL_PATH)' ./scripts/bench.sh
+
+smoke: ## Smoke test: HTTPS, WordPress and distribution over >1 node
+	./scripts/smoke.sh
+
+slow: ## Add latency to one node: make slow NODE=1 MS=200 (MS=0 to reset)
+	@test -n "$(NODE)" || { echo "usage: make slow NODE=<index> MS=<milliseconds>"; exit 2; }
+	$(COMPOSE) exec -T --index $(NODE) app sh -c 'echo $(or $(MS),0) > /tmp/delay_ms'
+	@echo "app #$(NODE) now adds $(or $(MS),0) ms per request"
+
+cert: ## Copy the generated certificate to ./tls.crt (to inspect or trust it)
+	$(COMPOSE) cp lb:/etc/nginx/certs/tls.crt ./tls.crt
+	@openssl x509 -in tls.crt -noout -subject -ext subjectAltName -enddate
+
+config: .env ## Validate and print the resolved compose file
+	$(COMPOSE) config
