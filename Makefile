@@ -23,7 +23,7 @@ URL_PATH    ?= /farm/whoami.php
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 	@echo
-	@echo "  Variables: N=<nodes>  ALG=round_robin|least_conn|ip_hash"
+	@echo "  Variables: N=<nodes>  ALG=round_robin|least_conn|ip_hash|cookie"
 	@echo "             REQUESTS=$(REQUESTS) CONCURRENCY=$(CONCURRENCY) URL_PATH=$(URL_PATH)"
 
 .env:
@@ -54,8 +54,8 @@ scale: .env ## Change the number of backend nodes: make scale N=4
 	@echo "Backends: $$($(COMPOSE) ps -q app | wc -l)"
 
 lb: .env ## Switch balancing algorithm: make lb ALG=least_conn
-	@case "$(ALG)" in round_robin|least_conn|ip_hash) ;; \
-	  *) echo "usage: make lb ALG=round_robin|least_conn|ip_hash"; exit 2 ;; esac
+	@case "$(ALG)" in round_robin|least_conn|ip_hash|cookie) ;; \
+	  *) echo "usage: make lb ALG=round_robin|least_conn|ip_hash|cookie"; exit 2 ;; esac
 	$(COMPOSE) up -d --no-deps --wait lb
 	@echo "Algorithm: $$($(COMPOSE) exec -T lb printenv LB_ALGORITHM)"
 

@@ -1,5 +1,21 @@
 # Rendered at container start by the nginx image's envsubst step (only ${SITE_URL} is replaced).
 
+# Sticky sessions by cookie (LB_ALGORITHM=cookie). The balancer hands each new client an
+# opaque `farm_sid` cookie and hashes on it, so every later request from that client lands
+# on the same node. A client without the cookie is hashed on this request's $request_id,
+# the very value it receives in Set-Cookie: its first and later requests agree.
+map $cookie_farm_sid $farm_sticky_key {
+    ""      $request_id;
+    default $cookie_farm_sid;
+}
+
+# Set-Cookie value for clients that don't have the cookie yet; empty means "send nothing".
+# Path keeps it out of WordPress; Secure, HttpOnly and SameSite are explained in the README.
+map $cookie_farm_sid $farm_set_cookie {
+    ""      "farm_sid=$request_id; Path=/farm/; Secure; HttpOnly; SameSite=Lax";
+    default "";
+}
+
 # Every replica of the `app` service. `resolve` re-queries Docker DNS, so
 # `docker compose up --scale app=N` changes the pool without editing this file.
 upstream farm {
@@ -62,6 +78,7 @@ server {
         proxy_next_upstream error timeout http_502 http_503;
         add_header X-Upstream-Addr $upstream_addr always;
         add_header X-Request-ID $request_id always;
+        include /etc/nginx/snippets/farm-cookie.conf; # Set-Cookie, only when LB_ALGORITHM=cookie
         access_log /var/log/nginx/access.log main;
         access_log /var/log/nginx/farm.log   farm;
     }
