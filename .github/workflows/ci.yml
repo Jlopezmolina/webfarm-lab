@@ -39,6 +39,9 @@ jobs:
       - name: Switch to least_conn
         run: make lb ALG=least_conn && make smoke
 
+      - name: Switch to sticky sessions (cookie)
+        run: make lb ALG=cookie && make smoke
+
       - name: Benchmark
         run: make bench REQUESTS=1000 CONCURRENCY=10
 

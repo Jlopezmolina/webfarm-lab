@@ -4,6 +4,7 @@
 #   - WordPress answers 200 over HTTPS
 #   - the farm diagnostic page answers 200
 #   - requests are spread over more than one backend node
+#   - with LB_ALGORITHM=cookie: the sticky cookie pins a client and its PHP session to one node
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -55,6 +56,36 @@ if [ "$distinct" -ge "$MIN_BACKENDS" ]; then
 else
     printf '  FAIL  served by %s backends, expected at least %s\n' "$distinct" "$MIN_BACKENDS"
     fail=1
+fi
+
+# Sticky sessions: only when the balancer runs with LB_ALGORITHM=cookie.
+ALGORITHM="${ALGORITHM:-$(docker compose exec -T lb printenv LB_ALGORITHM 2>/dev/null || echo unknown)}"
+if [ "$ALGORITHM" = "cookie" ]; then
+    echo "==> Sticky sessions (algorithm: cookie)"
+    jar="$(mktemp)"
+    trap 'rm -f "$jar"' EXIT
+    set_cookie="$(curl -ksS -c "$jar" -D - -o /dev/null --max-time 10 "$BASE/farm/whoami.php" \
+        | awk 'tolower($1) == "set-cookie:" && $2 ~ /^farm_sid=/' | tr -d '\r')"
+    check "balancer sets farm_sid cookie" yes "$([ -n "$set_cookie" ] && echo yes || echo no)"
+    check "cookie scoped to /farm/, Secure, HttpOnly" yes \
+        "$(grep -q 'Path=/farm/; Secure; HttpOnly' <<< "$set_cookie" && echo yes || echo no)"
+    check "WordPress gets no farm_sid cookie" 0 \
+        "$(curl -ksS -D - -o /dev/null --max-time 10 "$BASE/" | grep -ci 'set-cookie: farm_sid' || true)"
+    sticky="$(
+        for _ in $(seq 10); do
+            curl -ksS -b "$jar" -D - -o /dev/null --max-time 10 "$BASE/farm/whoami.php" \
+                | awk 'tolower($1) == "x-backend:" { print $2 }' | tr -d '\r'
+        done | sort -u | grep -c . || true
+    )"
+    check "10 requests with the cookie hit one node" 1 "$sticky"
+    visits=0
+    for _ in $(seq 5); do
+        visits="$(curl -ksS -b "$jar" -c "$jar" --max-time 10 "$BASE/farm/session.php" \
+            | sed -n 's/.*"visits": \([0-9]*\).*/\1/p')"
+    done
+    check "PHP session survives 5 requests" 5 "${visits:-none}"
+else
+    echo "==> Sticky sessions: skipped (algorithm: $ALGORITHM)"
 fi
 
 if [ "$fail" -ne 0 ]; then
