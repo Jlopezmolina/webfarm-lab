@@ -17,6 +17,7 @@ endif
 REQUESTS    ?= 2000
 CONCURRENCY ?= 20
 URL_PATH    ?= /farm/whoami.php
+COOKIE      ?=
 
 .PHONY: help up down clean restart scale lb ps logs bench smoke slow cert config
 
@@ -24,7 +25,7 @@ help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 	@echo
 	@echo "  Variables: N=<nodes>  ALG=round_robin|least_conn|ip_hash|cookie"
-	@echo "             REQUESTS=$(REQUESTS) CONCURRENCY=$(CONCURRENCY) URL_PATH=$(URL_PATH)"
+	@echo "             REQUESTS=$(REQUESTS) CONCURRENCY=$(CONCURRENCY) URL_PATH=$(URL_PATH) COOKIE=name=value"
 
 .env:
 	@cp .env.example .env
@@ -66,7 +67,7 @@ logs: ## Follow logs (all services, or S=<service>)
 	$(COMPOSE) logs -f --tail=100 $(S)
 
 bench: ## Load test the farm with ab and show the per-node distribution
-	REQUESTS=$(REQUESTS) CONCURRENCY=$(CONCURRENCY) URL_PATH='$(URL_PATH)' ./scripts/bench.sh
+	REQUESTS=$(REQUESTS) CONCURRENCY=$(CONCURRENCY) URL_PATH='$(URL_PATH)' COOKIE='$(COOKIE)' ./scripts/bench.sh
 
 smoke: ## Smoke test: HTTPS, WordPress and distribution over >1 node
 	./scripts/smoke.sh

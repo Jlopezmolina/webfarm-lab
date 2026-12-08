@@ -3,6 +3,9 @@
 # requests were spread across backend nodes (from nginx's upstream log).
 #
 #   REQUESTS=2000 CONCURRENCY=20 URL_PATH=/farm/whoami.php ./scripts/bench.sh
+#
+# ab does not keep cookies: every request looks like a new visitor. COOKIE='name=value'
+# sends that cookie with every request, i.e. one visitor (see LB_ALGORITHM=cookie).
 set -euo pipefail
 
 REQUESTS="${REQUESTS:-2000}"
@@ -11,6 +14,7 @@ URL_PATH="${URL_PATH:-/farm/whoami.php}"
 NETWORK="${NETWORK:-webfarm-lab-edge}"
 AB_IMAGE="${AB_IMAGE:-httpd:2.4-alpine}"
 COMPOSE="${COMPOSE:-docker compose}"
+COOKIE="${COOKIE:-}"
 
 cd "$(dirname "$0")/.."
 
@@ -24,6 +28,11 @@ nodes="$($COMPOSE ps -q app | wc -l)"
 
 echo "==> ${REQUESTS} requests, concurrency ${CONCURRENCY}, ${URL_PATH}"
 echo "    algorithm: ${algorithm}, backend nodes: ${nodes}"
+ab_args=()
+if [ -n "$COOKIE" ]; then
+    echo "    cookie: ${COOKIE}"
+    ab_args+=(-C "$COOKIE")
+fi
 echo
 
 # Start from an empty upstream log so the report covers this run only.
@@ -31,7 +40,7 @@ $COMPOSE exec -T lb sh -c ': > /var/log/nginx/farm.log'
 
 # ab runs in a container on the same network, so results don't depend on host tools.
 docker run --rm --quiet --network "$NETWORK" "$AB_IMAGE" \
-    ab -q -k -n "$REQUESTS" -c "$CONCURRENCY" "https://lb${URL_PATH}" \
+    ab -q -k -n "$REQUESTS" -c "$CONCURRENCY" "${ab_args[@]}" "https://lb${URL_PATH}" \
     | sed -n '/^Complete requests/,/^Transfer rate/p;/Percentage of the requests/,$p'
 
 # Map backend IP -> container name.
