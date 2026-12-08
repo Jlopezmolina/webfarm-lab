@@ -45,6 +45,7 @@ function e(string $s): string
       <a href="./">reload</a>
       <a href="?refresh=1">auto-refresh 1s</a>
       <a href="whoami.php">JSON</a>
+      <a href="session.php">session counter</a>
       <a href="/lb-status">nginx status</a>
       <a href="/">WordPress</a>
     </nav>
@@ -65,6 +66,15 @@ function e(string $s): string
       <tr><th>X-Forwarded-Proto</th><td><?= e($info['client']['x_forwarded_proto']) ?></td></tr>
       <tr><th>X-Request-ID</th><td><?= e($info['client']['x_request_id']) ?></td></tr>
       <tr><th>User-Agent</th><td><?= e($info['client']['user_agent']) ?></td></tr>
+    </table>
+    <h2>Cookies your browser sent</h2>
+    <table>
+      <?php if (!$_COOKIE): ?>
+      <tr><td>none (first visit, or the cookie's Path/Secure rules didn't match)</td></tr>
+      <?php endif; ?>
+      <?php foreach ($_COOKIE as $name => $value): ?>
+      <tr><th><?= e((string) $name) ?></th><td><?= e((string) $value) ?></td></tr>
+      <?php endforeach; ?>
     </table>
   </main>
 </body>
