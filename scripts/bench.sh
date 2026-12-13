@@ -39,8 +39,10 @@ echo
 $COMPOSE exec -T lb sh -c ': > /var/log/nginx/farm.log'
 
 # ab runs in a container on the same network, so results don't depend on host tools.
+# -l: responses vary in length (node name, pid, time); without it ab counts them as failed.
+# Real errors still show up as "Failed requests" (connect, receive) or "Non-2xx responses".
 docker run --rm --quiet --network "$NETWORK" "$AB_IMAGE" \
-    ab -q -k -n "$REQUESTS" -c "$CONCURRENCY" "${ab_args[@]}" "https://lb${URL_PATH}" \
+    ab -q -l -k -n "$REQUESTS" -c "$CONCURRENCY" "${ab_args[@]}" "https://lb${URL_PATH}" \
     | sed -n '/^Complete requests/,/^Transfer rate/p;/Percentage of the requests/,$p'
 
 # Map backend IP -> container name.
@@ -51,9 +53,10 @@ done < <($COMPOSE ps -q app | xargs -r docker inspect \
     -f "{{(index .NetworkSettings.Networks \"$NETWORK\").IPAddress}} {{.Name}}")
 
 echo
-echo "==> Distribution across nodes"
-$COMPOSE exec -T lb cat /var/log/nginx/farm.log \
-    | awk '{ split($2, a, ", "); for (i in a) { sub(/:[0-9]+$/, "", a[i]); print a[i] } }' \
+echo "==> Distribution across nodes (node that answered)"
+log="$($COMPOSE exec -T lb cat /var/log/nginx/farm.log)"
+# Fields: msec status request_time upstream_addr...; the last address answered.
+awk 'NF { addr = $NF; sub(/:[0-9]+$/, "", addr); print addr }' <<< "$log" \
     | sort | uniq -c | sort -rn \
     | while read -r count ip; do
         name="${names[$ip]:-$ip}"
@@ -61,3 +64,8 @@ $COMPOSE exec -T lb cat /var/log/nginx/farm.log \
         bar=$(printf '%*s' $(( pct / 2 )) '' | tr ' ' '#')
         printf '    %-22s %6d  %3d%%  %s\n' "$name" "$count" "$pct" "$bar"
       done
+# More than one address: nginx tried another node first (down, draining or timed out).
+retried="$(awk 'NF > 4' <<< "$log" | wc -l)"
+if [ "$retried" -gt 0 ]; then
+    echo "    ${retried} request(s) were retried on another node"
+fi
