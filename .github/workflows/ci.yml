@@ -40,7 +40,7 @@ jobs:
         run: KILLS=5 make failover
 
       - name: Metrics (Prometheus and Grafana profile)
-        run: make metrics && ./scripts/check-metrics.sh
+        run: make metrics && EXPECTED_NODES=4 ./scripts/check-metrics.sh
 
       - name: Switch to least_conn
         run: make lb ALG=least_conn && make smoke

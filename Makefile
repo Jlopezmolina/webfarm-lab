@@ -91,7 +91,9 @@ failover: ## Kill a node, then drain one: every request must still succeed
 	./scripts/failover.sh
 
 metrics: .env ## Start Prometheus and Grafana (optional profile) next to the stack
-	$(COMPOSE) --profile metrics up -d --wait nginx-exporter prometheus grafana
+	@$(COMPOSE) ps --status running -q lb | grep -q . || { echo "metrics: the stack is not running (try: make up)"; exit 1; }
+	@# --no-deps: bringing up the exporter's dependencies would reset app to APP_REPLICAS
+	$(COMPOSE) --profile metrics up -d --no-deps --wait nginx-exporter prometheus grafana
 	@source .env; echo; \
 	  echo "  Grafana     http://localhost:$${GRAFANA_PORT:-3000}/  (dashboard \"Web farm\")"; \
 	  echo "  Prometheus  http://localhost:$${PROMETHEUS_PORT:-9090}/targets"

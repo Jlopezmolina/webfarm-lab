@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Checks the optional metrics profile (`make metrics`) against a running stack:
+#   - starting it left the app nodes alone (EXPECTED_NODES, optional)
 #   - Prometheus scrapes the nginx exporter and every app node
 #   - farm traffic shows up per node in farm_requests_total
 #   - Grafana is up, its Prometheus datasource works and the dashboard is provisioned
@@ -45,6 +46,9 @@ wait_for() {
 
 nodes="$($COMPOSE ps -q app | wc -l | tr -d ' ')"
 echo "==> Metrics check (${nodes} app nodes)"
+if [ -n "${EXPECTED_NODES:-}" ]; then
+    check "app nodes still running" "$EXPECTED_NODES" "$nodes"
+fi
 
 check "Prometheus ready" 200 \
     "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$PROM/-/ready" || echo 000)"
