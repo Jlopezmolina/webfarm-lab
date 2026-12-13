@@ -19,7 +19,7 @@ CONCURRENCY ?= 20
 URL_PATH    ?= /farm/whoami.php
 COOKIE      ?=
 
-.PHONY: help up down clean restart scale lb ps logs bench smoke slow cert config
+.PHONY: help up down clean restart scale lb ps logs bench smoke slow drain undrain cert config
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -76,6 +76,16 @@ slow: ## Add latency to one node: make slow NODE=1 MS=200 (MS=0 to reset)
 	@test -n "$(NODE)" || { echo "usage: make slow NODE=<index> MS=<milliseconds>"; exit 2; }
 	$(COMPOSE) exec -T --index $(NODE) app sh -c 'echo $(or $(MS),0) > /tmp/delay_ms'
 	@echo "app #$(NODE) now adds $(or $(MS),0) ms per request"
+
+drain: ## Take one node out of rotation gracefully: make drain NODE=2
+	@test -n "$(NODE)" || { echo "usage: make drain NODE=<index>"; exit 2; }
+	$(COMPOSE) exec -T --index $(NODE) app touch /tmp/drain
+	@echo "app #$(NODE) is draining: it answers 503 and nginx sends its traffic elsewhere"
+
+undrain: ## Put a drained node back in rotation: make undrain NODE=2
+	@test -n "$(NODE)" || { echo "usage: make undrain NODE=<index>"; exit 2; }
+	$(COMPOSE) exec -T --index $(NODE) app rm -f /tmp/drain
+	@echo "app #$(NODE) is back (nginx retries it within fail_timeout, 5 s)"
 
 cert: ## Copy the generated certificate to ./tls.crt (to inspect or trust it)
 	$(COMPOSE) cp lb:/etc/nginx/certs/tls.crt ./tls.crt
