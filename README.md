@@ -13,7 +13,8 @@ It is a small, disposable environment for **learning and experimenting** with:
 - **Cookies and sessions**: watch `Set-Cookie`/`Cookie` travel and a PHP session survive
   (or not) depending on how requests are balanced.
 - **Horizontal scaling**: add or remove backend nodes while traffic is flowing.
-- **Failure handling**: kill a node or make it slow and watch the balancer react.
+- **Failure handling**: kill a node, drain it gracefully or make it slow, and watch the
+  balancer react.
 - **TLS termination**: self-signed certificate generated on first start, HTTP → HTTPS redirect.
 - **Reverse proxying a real app**: WordPress behind a proxy (`X-Forwarded-*`, canonical URLs).
 - **Load testing**: ApacheBench with a per-node breakdown of who served what.
@@ -90,6 +91,8 @@ ports, the number of nodes, the algorithm or the (example) passwords.
 | `make bench`                  | Load test with `ab` and print the per-node distribution              |
 | `make smoke`                  | End-to-end checks (used by CI)                                       |
 | `make slow NODE=1 MS=200`     | Add 200 ms latency to node #1 (`MS=0` to reset)                      |
+| `make drain NODE=2`           | Take node #2 out of rotation gracefully (`make undrain NODE=2`)      |
+| `make failover`               | Kill a node, then drain one: every request must still answer 200     |
 | `make cert`                   | Copy the generated certificate to `./tls.crt` and show its details   |
 | `make ps` · `make logs S=lb`  | Status and logs                                                      |
 | `make down`                   | Stop and remove containers, keep data                                |
@@ -114,7 +117,7 @@ make bench
 ```
 
 ```
-==> Distribution across nodes
+==> Distribution across nodes (node that answered)
     webfarm-lab-app-4         400   20%  ##########
     webfarm-lab-app-5         400   20%  ##########
     webfarm-lab-app-2         400   20%  ##########
@@ -257,14 +260,76 @@ reload (and within the 5 s DNS TTL even without it); removed nodes stop receivin
 
 ```sh
 docker kill webfarm-lab-app-2
-for i in $(seq 20); do curl -ks -o /dev/null -w '%{http_code} ' https://localhost/farm/whoami.php; done
+for i in $(seq 20); do
+  curl -ks -o /dev/null -w '%{http_code} %header{x-farm-retry}\n' https://localhost/farm/whoami.php
+done
 docker start webfarm-lab-app-2
 ```
 
-All requests still return `200`: nginx retries on the next node (`proxy_next_upstream`)
-and marks the dead one as failed for 5 s (`max_fails=2 fail_timeout=5s`).
+All requests still return `200`, though the first ones after the kill can take up to 2 s: nginx
+tries the dead node, gives up after `proxy_connect_timeout` (2 s), retries on the next node
+(`proxy_next_upstream`) and marks the dead one as failed for 5 s (`max_fails=2
+fail_timeout=5s`).
 
-### 7. Inspect TLS
+Sometimes a line reads `200 1`: that response carried `X-Farm-Retry: 1`. That request hit a race: Docker DNS
+stopped returning the dead node, and nginx swapped the pool (it re-resolves every 5 s)
+while the request was still waiting on that node. nginx 1.28 will not pick another peer
+from a pool that changed under a request; it gives up with `no live upstreams` and a 502,
+even though other nodes are up. The `/farm/` location catches that 502 and retries once,
+for `GET` and `HEAD` only, from `@farm_retry`, which starts over with the new pool. Without
+it, about half of the kills in our runs cost one client a 502. `make failover` repeats the kill and
+checks that every request answers 200.
+
+### 7. Drain a node before stopping it
+
+Killing a node is the unplanned case. For maintenance you want the opposite: stop sending
+it new requests, let the ones in flight finish, then stop it.
+
+```sh
+make bench REQUESTS=20000 CONCURRENCY=10 URL_PATH='/farm/whoami.php?sleep=20' &
+make drain NODE=3          # node 3 answers 503 to everything new
+docker stop webfarm-lab-app-3
+wait
+```
+
+```
+Complete requests:      20000
+Failed requests:        0
+...
+ 100%   2022 (longest request)
+
+==> Distribution across nodes (node that answered)
+    webfarm-lab-app-2        9680   48%  ########################
+    webfarm-lab-app-1        9680   48%  ########################
+    webfarm-lab-app-3         640    3%  #
+    5 request(s) were retried on another node
+```
+
+No request fails (this run: 3 nodes, node 3 drained 5 s in and stopped 10 s later). A drained node answers `503` before running any PHP
+(`app/drain.php`, loaded with `auto_prepend_file`). nginx treats a 503 like a dead node
+(`proxy_next_upstream ... http_503`): it sends the request to another node, so the client
+never sees the 503, and after two of them it leaves the node alone for `fail_timeout`
+(5 s). Every 5 s one request probes it again, gets a 503 and is retried; that is the
+"retried" line. `docker stop` then sends Apache `SIGWINCH`, a graceful stop that lets
+requests in progress finish. The ~2 s longest request is one that tried the stopped node
+before nginx re-resolved the pool and waited out `proxy_connect_timeout`; it still got its
+`200` from another node.
+
+To bring the node back: `docker start webfarm-lab-app-3 && make undrain NODE=3`. The drain
+flag lives in the container (`/tmp/drain`), so it survives `docker stop`/`start` and only
+goes away with `make undrain` or when the node is recreated.
+
+Things to notice:
+
+- `docker compose ps` still shows the node `healthy`: `health.php` is exempt from the
+  drain, because the node is alive, just out of rotation.
+- Only idempotent requests are retried. A `POST` to a draining node gets the 503; that is
+  correct, nginx cannot know whether replaying it is safe.
+- With `LB_ALGORITHM=cookie`, clients pinned to the drained node move to another one and
+  lose their PHP session. Draining avoids errors, not session loss: that needs shared
+  session storage.
+
+### 8. Inspect TLS
 
 ```sh
 make cert
@@ -275,7 +340,7 @@ curl -v https://localhost/ --cacert tls.crt -o /dev/null   # trusted: no -k need
 The certificate (ECDSA P-256, valid one year, SANs `localhost`, `lb`, `127.0.0.1`) lives in
 the `certs` volume and is regenerated when it is about to expire or after `make clean`.
 
-### 8. Look at what the backend sees
+### 9. Look at what the backend sees
 
 Open <https://localhost/farm/>: `REMOTE_ADDR` is the balancer, the real client is in
 `X-Forwarded-For`, and `X-Request-ID` matches the header nginx returned to you. Change
@@ -291,14 +356,17 @@ Open <https://localhost/farm/>: `REMOTE_ADDR` is the balancer, the real client i
 ├── lb/                          # nginx image
 │   ├── nginx.conf
 │   ├── templates/lab.conf.template   # upstreams + servers (envsubst at start)
+│   ├── snippets/farm-proxy.conf # proxy settings for /farm/ and its retry
 │   └── entrypoint.d/            # generate certificate, render balancing directive
 ├── app/                         # Apache/PHP backend image
+│   ├── drain.php                # drain mode, runs before every script
 │   └── public/                  # diagnostic page, whoami.php, health.php
 ├── wordpress/setup.sh           # unattended WordPress install (wp-cli)
 ├── scripts/
 │   ├── bench.sh                 # ab + per-node distribution
+│   ├── failover.sh              # kill and drain a node, expect no errors
 │   └── smoke.sh                 # end-to-end checks
-└── .github/workflows/ci.yml     # lint, start the stack, smoke, scale, bench
+└── .github/workflows/ci.yml     # lint, start the stack, smoke, scale, failover, bench
 ```
 
 ## Troubleshooting
