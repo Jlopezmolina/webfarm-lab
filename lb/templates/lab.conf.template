@@ -74,13 +74,24 @@ server {
     }
 
     location /farm/ {
-        proxy_pass http://farm/;
-        proxy_next_upstream error timeout http_502 http_503;
-        add_header X-Upstream-Addr $upstream_addr always;
-        add_header X-Request-ID $request_id always;
-        include /etc/nginx/snippets/farm-cookie.conf; # Set-Cookie, only when LB_ALGORITHM=cookie
-        access_log /var/log/nginx/access.log main;
-        access_log /var/log/nginx/farm.log   farm;
+        include /etc/nginx/snippets/farm-proxy.conf;
+
+        # When a node dies, Docker DNS drops its address and nginx swaps the pool on its next
+        # lookup (every 5 s). A request that was still waiting on the dead node at that moment
+        # cannot retry: nginx 1.28 refuses to pick another peer from a pool that changed under
+        # it and answers "no live upstreams" (502), although other nodes are up. Retrying once
+        # from a fresh location starts over with the new pool. Only nginx's own 502s land
+        # here: a 502 sent by a backend is passed through as is.
+        error_page 502 = @farm_retry;
+    }
+
+    location @farm_retry {
+        # Never replay a request that may have changed something.
+        if ($request_method !~ ^(GET|HEAD)$) {
+            return 502;
+        }
+        include /etc/nginx/snippets/farm-proxy.conf;
+        add_header X-Farm-Retry 1 always;
     }
 
     # nginx connection counters; reachable from localhost and private networks only.
