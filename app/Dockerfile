@@ -9,9 +9,14 @@ RUN { \
  && a2enconf hardening \
  && echo 'expose_php = Off' > /usr/local/etc/php/conf.d/hardening.ini
 
-# Drain mode check before every script (see drain.php and `make drain`).
-COPY drain.php /var/www/drain.php
-RUN echo 'auto_prepend_file = /var/www/drain.php' > /usr/local/etc/php/conf.d/drain.ini
+# APCu: memory shared by all Apache processes of the node, holds the request counters.
+RUN pecl install apcu \
+ && docker-php-ext-enable apcu \
+ && rm -rf /tmp/pear
+
+# Count every request and check drain mode before every script (see prepend.php).
+COPY prepend.php /var/www/prepend.php
+RUN echo 'auto_prepend_file = /var/www/prepend.php' > /usr/local/etc/php/conf.d/prepend.ini
 
 COPY --chown=www-data:www-data public/ /var/www/html/
 
