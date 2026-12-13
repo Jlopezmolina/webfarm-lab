@@ -36,6 +36,9 @@ jobs:
       - name: Scale to 4 nodes
         run: make scale N=4 && MIN_BACKENDS=4 make smoke
 
+      - name: Failover (kill and drain a node)
+        run: KILLS=5 make failover
+
       - name: Switch to least_conn
         run: make lb ALG=least_conn && make smoke
 
