@@ -39,6 +39,9 @@ jobs:
       - name: Failover (kill and drain a node)
         run: KILLS=5 make failover
 
+      - name: Metrics (Prometheus and Grafana profile)
+        run: make metrics && EXPECTED_NODES=4 ./scripts/check-metrics.sh
+
       - name: Switch to least_conn
         run: make lb ALG=least_conn && make smoke
 
@@ -50,7 +53,7 @@ jobs:
 
       - name: Logs on failure
         if: failure()
-        run: docker compose ps -a && docker compose logs --no-color --tail=200
+        run: docker compose --profile metrics ps -a && docker compose --profile metrics logs --no-color --tail=200
 
       - name: Tear down
         if: always()

@@ -18,6 +18,8 @@ It is a small, disposable environment for **learning and experimenting** with:
 - **TLS termination**: self-signed certificate generated on first start, HTTP → HTTPS redirect.
 - **Reverse proxying a real app**: WordPress behind a proxy (`X-Forwarded-*`, canonical URLs).
 - **Load testing**: ApacheBench with a per-node breakdown of who served what.
+- **Metrics** (optional): Prometheus and a provisioned Grafana dashboard to watch all of the
+  above live.
 
 Everything is built from the Dockerfiles in this repository on top of official images
 (`nginx`, `php`, `wordpress`, `mariadb`, `httpd` for `ab`). Nothing else is needed.
@@ -43,6 +45,17 @@ flowchart LR
     lb -- "/farm/*<br/>round_robin · least_conn · ip_hash · cookie" --> app1 & app2 & appN
     lb -- "/*" --> wp
     wp --> db
+
+    subgraph metrics [optional: make metrics]
+        exporter["nginx-exporter"]
+        prom["<b>prometheus</b>"]
+        grafana["<b>grafana</b>"]
+    end
+
+    exporter -. "/lb-status" .-> lb
+    prom -.-> exporter
+    prom -. "/metrics.php" .-> app1 & app2 & appN
+    grafana -.-> prom
 ```
 
 | Path                         | Served by                    | What it is                                         |
@@ -52,6 +65,8 @@ flowchart LR
 | `https://localhost/farm/whoami.php` | one of the `app` replicas | The same information as JSON                    |
 | `https://localhost/farm/session.php` | one of the `app` replicas | Visit counter kept in a PHP session (per node) |
 | `https://localhost/lb-status`| `lb`                         | nginx `stub_status` connection counters            |
+| `http://localhost:3000/`     | `grafana` (`make metrics`)   | "Web farm" dashboard, read-only without login      |
+| `http://localhost:9090/`     | `prometheus` (`make metrics`)| Raw metrics and PromQL                             |
 
 - The balancer finds backends through Docker's DNS (`server app:80 resolve`), so scaling
   the `app` service changes the pool without editing any config.
@@ -93,6 +108,7 @@ ports, the number of nodes, the algorithm or the (example) passwords.
 | `make slow NODE=1 MS=200`     | Add 200 ms latency to node #1 (`MS=0` to reset)                      |
 | `make drain NODE=2`           | Take node #2 out of rotation gracefully (`make undrain NODE=2`)      |
 | `make failover`               | Kill a node, then drain one: every request must still answer 200     |
+| `make metrics`                | Start Prometheus and Grafana (optional `metrics` profile)            |
 | `make cert`                   | Copy the generated certificate to `./tls.crt` and show its details   |
 | `make ps` · `make logs S=lb`  | Status and logs                                                      |
 | `make down`                   | Stop and remove containers, keep data                                |
@@ -306,7 +322,7 @@ Failed requests:        0
 ```
 
 No request fails (this run: 3 nodes, node 3 drained 5 s in and stopped 10 s later). A drained node answers `503` before running any PHP
-(`app/drain.php`, loaded with `auto_prepend_file`). nginx treats a 503 like a dead node
+(`app/prepend.php`, loaded with `auto_prepend_file`). nginx treats a 503 like a dead node
 (`proxy_next_upstream ... http_503`): it sends the request to another node, so the client
 never sees the 503, and after two of them it leaves the node alone for `fail_timeout`
 (5 s). Every 5 s one request probes it again, gets a 503 and is retried; that is the
@@ -346,6 +362,39 @@ Open <https://localhost/farm/>: `REMOTE_ADDR` is the balancer, the real client i
 `X-Forwarded-For`, and `X-Request-ID` matches the header nginx returned to you. Change
 `lb/templates/lab.conf.template`, run `docker compose up -d --build lb` and observe.
 
+### 10. Watch it all in Grafana
+
+```sh
+make metrics       # nginx exporter, Prometheus and Grafana, next to the running stack
+```
+
+Open <http://localhost:3000/>; the "Web farm" dashboard is the home page and needs no login
+(log in with `GRAFANA_ADMIN_USER`/`GRAFANA_ADMIN_PASSWORD` from `.env` to edit). Then, in a
+terminal, put the farm under load and poke it:
+
+```sh
+make bench REQUESTS=40000 CONCURRENCY=10 URL_PATH='/farm/whoami.php?sleep=10' &
+make slow NODE=1 MS=20      # "Artificial delay per node" jumps
+make drain NODE=3           # node 3 falls to zero, turns orange in "Node state"
+make undrain NODE=3
+make scale N=5              # two new lines appear within seconds, no config change
+make lb ALG=least_conn      # with node 1 still slow, watch its share shrink
+```
+
+- **Requests served per node** and **Traffic share** come from each node's own counters
+  (`/farm/metrics.php`, kept in APCu). Prometheus finds the nodes through Docker DNS
+  (`dns_sd_configs` on `app`, see [`monitoring/prometheus.yml`](monitoring/prometheus.yml)),
+  the same way nginx does, so scaled nodes are scraped automatically.
+- **Non-2xx answers per node** shows a drained node's `503`s: the requests nginx probed it
+  with and then retried elsewhere. Clients still got `200`.
+- **Balancer requests/s** and **connections** come from nginx's `stub_status`, through the
+  exporter.
+
+To explore on your own, open <http://localhost:9090/> and try
+`sum by (node) (rate(farm_requests_total{code="200"}[30s]))` or
+`rate(nginx_http_requests_total[30s])`. `make down` stops the metrics services too;
+their data lives in the `prometheus_data` and `grafana_data` volumes until `make clean`.
+
 ## Repository layout
 
 ```
@@ -356,17 +405,19 @@ Open <https://localhost/farm/>: `REMOTE_ADDR` is the balancer, the real client i
 ├── lb/                          # nginx image
 │   ├── nginx.conf
 │   ├── templates/lab.conf.template   # upstreams + servers (envsubst at start)
-│   ├── snippets/farm-proxy.conf # proxy settings for /farm/ and its retry
+│   ├── snippets/                # /farm/ proxy settings and its retry, /lb-status
 │   └── entrypoint.d/            # generate certificate, render balancing directive
 ├── app/                         # Apache/PHP backend image
-│   ├── drain.php                # drain mode, runs before every script
-│   └── public/                  # diagnostic page, whoami.php, health.php
+│   ├── prepend.php              # request counters and drain mode, before every script
+│   └── public/                  # diagnostic page, whoami.php, metrics.php, health.php
 ├── wordpress/setup.sh           # unattended WordPress install (wp-cli)
+├── monitoring/                  # Prometheus config, Grafana datasource and dashboard
 ├── scripts/
 │   ├── bench.sh                 # ab + per-node distribution
+│   ├── check-metrics.sh         # Prometheus targets, per-node data, Grafana
 │   ├── failover.sh              # kill and drain a node, expect no errors
 │   └── smoke.sh                 # end-to-end checks
-└── .github/workflows/ci.yml     # lint, start the stack, smoke, scale, failover, bench
+└── .github/workflows/ci.yml     # lint, start the stack, smoke, scale, failover, metrics, bench
 ```
 
 ## Troubleshooting
@@ -403,13 +454,20 @@ template (`docker compose exec lb nginx -t`).
 **`make slow` "stopped working".** The delay lives inside the container, so it resets when
 nodes are recreated (`make up` after a rebuild, `make scale` down and up again).
 
+**Port 3000 or 9090 already in use (`make metrics`).** Set `GRAFANA_PORT` or
+`PROMETHEUS_PORT` in `.env`.
+
+**A Grafana panel says "No data".** Prometheus needs two scrapes (10 s) before `rate()`
+has anything, and the per-node panels only move with farm traffic: run `make bench`.
+
 **Start from scratch.** `make clean && make up` removes the database, WordPress files, the
 certificate and the locally built images.
 
 ## Security note
 
 This is a lab. The passwords in `.env.example` are placeholders, the certificate is
-self-signed, `/lb-status` is open to private networks, and ports bind to `127.0.0.1` by
+self-signed, `/lb-status` is open to private networks, Prometheus has no authentication,
+Grafana lets anyone who reaches it view dashboards, and all ports bind to `127.0.0.1` by
 default. Do not expose it to the internet as is.
 
 ## License

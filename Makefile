@@ -19,7 +19,7 @@ CONCURRENCY ?= 20
 URL_PATH    ?= /farm/whoami.php
 COOKIE      ?=
 
-.PHONY: help up down clean restart scale lb ps logs bench smoke slow drain undrain failover cert config
+.PHONY: help up down clean restart scale lb ps logs bench smoke slow drain undrain failover metrics cert config
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -41,10 +41,10 @@ up: .env ## Build and start the whole stack, install WordPress
 	  echo "  Backends: $$($(COMPOSE) ps -q app | wc -l)   Algorithm: $$($(COMPOSE) exec -T lb printenv LB_ALGORITHM)"
 
 down: ## Stop and remove containers (keeps data volumes)
-	$(COMPOSE) --profile setup down --remove-orphans
+	$(COMPOSE) --profile setup --profile metrics down --remove-orphans
 
-clean: ## Remove containers, volumes (DB, WordPress, certificate) and locally built images
-	$(COMPOSE) --profile setup down --volumes --remove-orphans --rmi local
+clean: ## Remove containers, volumes (DB, WordPress, certificate, metrics) and locally built images
+	$(COMPOSE) --profile setup --profile metrics down --volumes --remove-orphans --rmi local
 
 restart: down up ## Recreate the stack
 
@@ -89,6 +89,14 @@ undrain: ## Put a drained node back in rotation: make undrain NODE=2
 
 failover: ## Kill a node, then drain one: every request must still succeed
 	./scripts/failover.sh
+
+metrics: .env ## Start Prometheus and Grafana (optional profile) next to the stack
+	@$(COMPOSE) ps --status running -q lb | grep -q . || { echo "metrics: the stack is not running (try: make up)"; exit 1; }
+	@# --no-deps: bringing up the exporter's dependencies would reset app to APP_REPLICAS
+	$(COMPOSE) --profile metrics up -d --no-deps --wait nginx-exporter prometheus grafana
+	@source .env; echo; \
+	  echo "  Grafana     http://localhost:$${GRAFANA_PORT:-3000}/  (dashboard \"Web farm\")"; \
+	  echo "  Prometheus  http://localhost:$${PROMETHEUS_PORT:-9090}/targets"
 
 cert: ## Copy the generated certificate to ./tls.crt (to inspect or trust it)
 	$(COMPOSE) cp lb:/etc/nginx/certs/tls.crt ./tls.crt
