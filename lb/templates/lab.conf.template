@@ -42,6 +42,11 @@ server {
         return 200 "ok\n";
     }
 
+    # Same counters over plain HTTP for the Prometheus exporter (`make metrics`).
+    location = /lb-status {
+        include /etc/nginx/snippets/lb-status.conf;
+    }
+
     location / {
         return 301 ${SITE_URL}$request_uri;
     }
@@ -96,13 +101,7 @@ server {
 
     # nginx connection counters; reachable from localhost and private networks only.
     location = /lb-status {
-        stub_status;
-        access_log off;
-        allow 127.0.0.1;
-        allow 10.0.0.0/8;
-        allow 172.16.0.0/12;
-        allow 192.168.0.0/16;
-        deny all;
+        include /etc/nginx/snippets/lb-status.conf;
     }
 
     # Everything else is WordPress.
