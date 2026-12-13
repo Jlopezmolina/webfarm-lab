@@ -17,6 +17,9 @@ if (class_exists('APCUIterator')) {
         $counts[$code] = (int) $entry['value'];
     }
 }
+// Publish code="200" from the start: a counter series that is born with a value already
+// counted hides those first requests from rate() and increase() (new nodes after a scale).
+$counts['200'] ??= 0;
 ksort($counts);
 
 echo "# HELP farm_requests_total PHP requests handled by this node, by status code (health checks and scrapes excluded).\n";
