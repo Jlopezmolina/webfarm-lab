@@ -19,7 +19,7 @@ CONCURRENCY ?= 20
 URL_PATH    ?= /farm/whoami.php
 COOKIE      ?=
 
-.PHONY: help up down clean restart scale lb ps logs bench smoke slow drain undrain cert config
+.PHONY: help up down clean restart scale lb ps logs bench smoke slow drain undrain failover cert config
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -86,6 +86,9 @@ undrain: ## Put a drained node back in rotation: make undrain NODE=2
 	@test -n "$(NODE)" || { echo "usage: make undrain NODE=<index>"; exit 2; }
 	$(COMPOSE) exec -T --index $(NODE) app rm -f /tmp/drain
 	@echo "app #$(NODE) is back (nginx retries it within fail_timeout, 5 s)"
+
+failover: ## Kill a node, then drain one: every request must still succeed
+	./scripts/failover.sh
 
 cert: ## Copy the generated certificate to ./tls.crt (to inspect or trust it)
 	$(COMPOSE) cp lb:/etc/nginx/certs/tls.crt ./tls.crt
