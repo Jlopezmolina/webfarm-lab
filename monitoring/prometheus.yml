@@ -1,0 +1,24 @@
+# Prometheus for the lab (`make metrics`). Short intervals: the experiments last minutes.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  # nginx connection and request counters, via the exporter that reads /lb-status.
+  - job_name: lb
+    static_configs:
+      - targets: ["nginx-exporter:9113"]
+
+  # Every backend node. Docker DNS answers "app" with one address per replica, so nodes
+  # added or removed with `make scale` show up here within refresh_interval.
+  - job_name: app
+    metrics_path: /metrics.php
+    dns_sd_configs:
+      - names: ["app"]
+        type: A
+        port: 80
+        refresh_interval: 5s
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
