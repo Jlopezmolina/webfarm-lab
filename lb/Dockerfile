@@ -8,6 +8,7 @@ RUN apk add --no-cache openssl \
 
 COPY nginx.conf /etc/nginx/nginx.conf
 COPY templates/ /etc/nginx/templates/
+COPY snippets/ /etc/nginx/snippets/
 COPY --chmod=755 entrypoint.d/ /docker-entrypoint.d/
 
 # Only SITE_URL is substituted into the templates; nginx's own $variables are left untouched.
