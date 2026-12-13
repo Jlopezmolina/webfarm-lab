@@ -35,6 +35,13 @@ if [ -n "$COOKIE" ]; then
 fi
 echo
 
+# Map backend IP -> container name now: a node stopped during the run loses its IP.
+declare -A names=()
+while read -r ip name; do
+    names["$ip"]="${name#/}"
+done < <($COMPOSE ps -q app | xargs -r docker inspect \
+    -f "{{(index .NetworkSettings.Networks \"$NETWORK\").IPAddress}} {{.Name}}")
+
 # Start from an empty upstream log so the report covers this run only.
 $COMPOSE exec -T lb sh -c ': > /var/log/nginx/farm.log'
 
@@ -44,13 +51,6 @@ $COMPOSE exec -T lb sh -c ': > /var/log/nginx/farm.log'
 docker run --rm --quiet --network "$NETWORK" "$AB_IMAGE" \
     ab -q -l -k -n "$REQUESTS" -c "$CONCURRENCY" "${ab_args[@]}" "https://lb${URL_PATH}" \
     | sed -n '/^Complete requests/,/^Transfer rate/p;/Percentage of the requests/,$p'
-
-# Map backend IP -> container name.
-declare -A names=()
-while read -r ip name; do
-    names["$ip"]="${name#/}"
-done < <($COMPOSE ps -q app | xargs -r docker inspect \
-    -f "{{(index .NetworkSettings.Networks \"$NETWORK\").IPAddress}} {{.Name}}")
 
 echo
 echo "==> Distribution across nodes (node that answered)"
